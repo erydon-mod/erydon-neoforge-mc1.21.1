@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "package": "com.oliver.erydon.recorder.mixin",
+  "plugin": "com.oliver.erydon.recorder.mixin.GpuStageMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "client": ["CompletedFrameMixin", "GpuShadowMixin", "GpuTerrainMixin", "GpuDeferredMixin", "GpuCompositeMixin", "GpuColorSpaceMixin"],
+  "injectors": {"defaultRequire": 1}
+}

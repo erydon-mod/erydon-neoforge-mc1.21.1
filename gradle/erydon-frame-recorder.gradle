@@ -1,0 +1,45 @@
+// Opt-in companion only. None of its classes/resources enter the ERYDON production source set.
+def recorderVersion = '1.1.3'
+sourceSets {
+    frameRecorder {
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += compileClasspath
+    }
+    frameRecorderTest {
+        compileClasspath += sourceSets.frameRecorder.output + sourceSets.frameRecorder.compileClasspath + configurations.testCompileClasspath + configurations.testRuntimeClasspath
+        runtimeClasspath += output + compileClasspath
+    }
+}
+
+tasks.register('frameRecorderTest', Test) {
+    group = 'verification'
+    testClassesDirs = sourceSets.frameRecorderTest.output.classesDirs
+    // These are standalone data and timing tests. The FML launcher belongs
+    // only to the game-backed test task, which supplies its module arguments.
+    classpath = sourceSets.frameRecorderTest.runtimeClasspath.filter {
+        !it.name.startsWith('junit-fml-')
+    }
+    useJUnitPlatform()
+    maxParallelForks = 1
+}
+
+tasks.register('frameRecorderJar', Jar) {
+    group = 'build'
+    description = 'Builds the optional standalone frame recorder in official mappings.'
+    from sourceSets.frameRecorder.output
+    from('LICENSE-CODE.md')
+    archiveBaseName = "erydon-frame-recorder-neoforge-mc1.21.1-compat${family_compatibility_generation}"
+    archiveVersion = recorderVersion
+    destinationDirectory = layout.buildDirectory.dir('frame-recorder')
+}
+
+tasks.register('verifyFrameRecorderIsolation') {
+    group = 'verification'
+    doLast {
+        assert !sourceSets.main.allSource.srcDirs.any { it.toPath().startsWith(file('src/frameRecorder').toPath()) }
+        assert sourceSets.main.output.files.intersect(sourceSets.frameRecorder.output.files).empty
+        assert !file('src/main/resources/META-INF/neoforge.mods.toml').text.contains('erydon_frame_recorder')
+        assert !file('src/main/resources/erydon.mixins.json').text.contains('recorder')
+        logger.lifecycle('PASS: optional recorder source/output/mixins are excluded from the production mod')
+    }
+}

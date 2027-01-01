@@ -1,0 +1,88 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "facing": "north",
+        "part": "b"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "part": "b",
+        "cap": "true"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large_offstep",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "part": "b"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "part": "b",
+        "cap": "true"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large_offstep",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "part": "b"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "part": "b",
+        "cap": "true"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large_offstep",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "part": "b"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "part": "b",
+        "cap": "true"
+      },
+      "apply": {
+        "model": "erydon:block/stairs/spiral/mielonyx_ashlar_stairs_spiral_large_offstep",
+        "y": 0
+      }
+    }
+  ]
+}

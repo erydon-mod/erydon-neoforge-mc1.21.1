@@ -1,0 +1,716 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.tomlj:tomlj:1.1.1' }
+}
+
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.152'
+}
+
+group = maven_group
+version = mod_version
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = neo_version
+    mods {
+        erydon { sourceSet sourceSets.main }
+    }
+    unitTest {
+        enable()
+        testedMod = mods.erydon
+    }
+    runs {
+        client { client() }
+        server { server(); programArgument 'nogui' }
+        gameTestServer { type = 'gameTestServer' }
+    }
+}
+
+repositories {
+    mavenCentral()
+    maven {
+        url = 'https://maven.su5ed.dev/releases/'
+        content { includeGroupByRegex 'org[.]sinytra([.].*)?' }
+    }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+
+}
+
+dependencies {
+    // NeoForge implementations of the renderer, model loading and shared event APIs.
+    implementation "org.sinytra.forgified-fabric-api:forgified-fabric-api:${ffapi_version}"
+    compileOnly("org.sinytra:forgified-fabric-loader:${ffloader_version}:full") { transitive = false }
+    compileOnly 'org.jetbrains:annotations:26.0.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+    compileOnly('maven.modrinth:sodium:Pb3OXVqC') { transitive = false } // Sodium 0.6.13
+    compileOnly('maven.modrinth:iris:oXIoDcGE') { transitive = false } // Iris 1.8.8
+    compileOnly('maven.modrinth:worldedit:WTAFvuRx') { transitive = false } // WorldEdit 7.3.8
+    compileOnly('maven.modrinth:emi:ouSj7NfF') { transitive = false } // EMI 1.1.22
+    compileOnly('maven.modrinth:jei:TxS03dKM') { transitive = false } // JEI 19.21.0.247
+    compileOnly('maven.modrinth:rei:b8gfS9Je') { transitive = false } // REI 16.0.799
+    compileOnly('maven.modrinth:architectury-api:xGfBrBzj') { transitive = false } // Architectury API 13.0.12
+    compileOnly('maven.modrinth:cloth-config:hKRoaPL6') { transitive = false } // Cloth Config 15.0.166
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+
+// Client shader libraries and raw mixin classes are fixtures for a plain JVM.
+// Loading those through a dedicated-server ModLauncher triggers client classloading.
+configurations { rendererFixtures }
+dependencies {
+    rendererFixtures('io.github.llamalad7:mixinextras-neoforge:0.5.5') { transitive = false }
+    rendererFixtures('maven.modrinth:sodium:Pb3OXVqC') { transitive = false }
+    rendererFixtures('maven.modrinth:iris:oXIoDcGE') { transitive = false }
+    rendererFixtures 'org.anarres:jcpp:1.4.14'
+    rendererFixtures 'org.antlr:antlr4-runtime:4.13.1'
+    rendererFixtures 'io.github.douira:glsl-transformer:2.0.1'
+}
+
+def rendererPatterns = [
+    'WindowArchParticleHookTest',
+    'ComplementaryCompatibilityMatrixTest', 'MetalShaderNumericalTest',
+    'InlaySubstrateTransportTest', 'ColumnMeshNormalFormatTest',
+    'CoverReflectionBlendTest', 'CornicePartVertexContractTest',
+    'ColumnMeshNormalTransportTest', 'ComplementaryStoneLightVoxelsTest',
+    'HighPolishBlissShaderPackTest', 'HighPolishShaderPackTest',
+    'LithiumCompatibilityTest', 'LithiumSavePaletteTest', 'MetalMaterialPipelineTest', 'MetallicShaderPackTest',
+    'OrdinaryTerrainRouteTest', 'SodiumPendingRebuildTest', 'SynapheiaSharedPrepareTest'
+].collect { "**/${it}.class" }
+def rendererTests = tasks.register('testRendererAdapters', Test) {
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath.filter { !it.name.startsWith('junit-fml-') } +
+            configurations.rendererFixtures
+    include rendererPatterns
+    def lithiumFixture = providers.environmentVariable('ERYDON_LITHIUM_TEST_JAR')
+    if (lithiumFixture.isPresent()) inputs.file(lithiumFixture)
+}
+
+tasks.named('test', Test) {
+    // The launch probes and their inner test doubles are not JUnit test classes.
+    // JUnit discovers nested tests from their enclosing class.
+    include '**/*Test.class', '**/*Tests.class'
+    exclude rendererPatterns
+    dependsOn rendererTests
+    workingDir projectDir
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    maxHeapSize = name == 'test' ? '6g' : '3g'
+}
+
+tasks.named('processResources') {
+    inputs.property('modVersion', project.version.toString())
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(version: project.version)
+    }
+}
+
+interface ResourceOperations {
+    @javax.inject.Inject ExecOperations getExec()
+}
+def resourceExec = objects.newInstance(ResourceOperations).exec
+
+// For read-only checks with declared inputs and no report of their own.
+// Gradle records successful execution history; a failed run must be retried.
+ext.recordVerificationPass = { Task checkTask ->
+    def marker = layout.buildDirectory.file("verification-passes/${checkTask.name}.txt")
+    checkTask.outputs.file(marker)
+    checkTask.doFirst {
+        java.nio.file.Files.deleteIfExists(marker.get().asFile.toPath())
+    }
+    checkTask.doLast {
+        def result = marker.get().asFile
+        result.parentFile.mkdirs()
+        result.setText('passed\n', 'UTF-8')
+    }
+}
+
+// The executable name alone cannot detect switching virtual environments or
+// upgrading Python or the packages pinned in requirements.txt.
+def pythonToolchains = [:]
+ext.verificationPython = { String executable ->
+    pythonToolchains.computeIfAbsent(executable) {
+        providers.exec {
+            commandLine executable, '-B', '-c',
+                    "import importlib.metadata as m, sys; print(sys.executable, sys.version, " +
+                    "sorted((d.name.lower(), d.version) for d in m.distributions() " +
+                    "if (d.name or '').lower() in ('pillow', 'shapely')))"
+        }.standardOutput.asText
+    }
+}
+
+tasks.register('verifyCatalogueTags', Exec) {
+    group = 'verification'
+    description = 'Checks complete block/item tag coverage for the player catalogue.'
+    inputs.files('tools/sync_catalogue_tags.py', 'src/main/java/com/oliver/erydon/item/ErydonMaterialSources.java',
+            'src/main/resources/assets/erydon/lang/en_us.json', 'src/main/resources/data/erydon/id_migration.tsv')
+    inputs.files(fileTree('src/main/resources/data') { include '*/tags/**/*.json' })
+    // Only the placed IDs enter the catalogue calculation.
+    inputs.property('placedBlockIds', providers.provider {
+        fileTree('src/main/resources/assets/erydon/blockstates') { include '*.json' }.files*.name.sort()
+    })
+    inputs.property('python', project.ext.verificationPython('python'))
+    project.ext.recordVerificationPass(delegate)
+    commandLine 'python', 'tools/sync_catalogue_tags.py', '--check'
+}
+tasks.named('check') { dependsOn tasks.named('verifyCatalogueTags') }
+
+tasks.register('verifyGothicWindows', Exec) {
+    group = 'verification'
+    description = 'Checks Gothic window components, item models and repeat rules against every Georgian finish.'
+    inputs.file('tools/generate_gothic_windows.py')
+    inputs.file('src/main/resources/assets/erydon/meshes/windows.json')
+    inputs.files(fileTree('src/main/resources/assets') {
+        include 'erydon/blockstates/*_window_french_georgian.json'
+        include 'erydon/blockstates/*_window_gothic.json', 'erydon/models/item/*_window_gothic.json'
+        include 'erydon/models/block/internal/wrapped/*_window_gothic.json', 'erydon/models/block/window/gothic/*.json'
+        include 'minecraft/synapheia/erydon/*/a_*_window_french_georgian.properties', 'minecraft/synapheia/erydon/*/a_*_window_gothic.properties'
+    })
+    inputs.property('python', project.ext.verificationPython('python'))
+    project.ext.recordVerificationPass(delegate)
+    commandLine 'python', '-B', 'tools/generate_gothic_windows.py', '--check'
+}
+tasks.named('check') { dependsOn tasks.named('verifyGothicWindows') }
+
+tasks.register('verifyTranslations', Exec) {
+    group = 'verification'
+    description = 'Checks all five locales and deterministic French/Japanese catalogue names.'
+    inputs.file('tools/sync_extra_languages.py')
+    inputs.files(fileTree('src/main/resources/assets/erydon/lang') { include '*.json' })
+    inputs.property('python', project.ext.verificationPython('python'))
+    project.ext.recordVerificationPass(delegate)
+    commandLine 'python', '-B', 'tools/sync_extra_languages.py', '--check'
+}
+tasks.named('check') { dependsOn tasks.named('verifyTranslations') }
+
+def familyCompatibilityGeneration = providers
+        .gradleProperty('family_compatibility_generation')
+        .map { it.toInteger() }
+        .get()
+if (familyCompatibilityGeneration < 1) {
+    throw new GradleException('family_compatibility_generation must be positive')
+}
+base { archivesName = "${archives_base_name}-compat${familyCompatibilityGeneration}" }
+
+def textureDedupeEnabled = providers.gradleProperty('textureDedupe')
+        .map { it.toBoolean() }
+        .getOrElse(true)
+def textureDedupePython = providers.gradleProperty('textureDedupePython')
+        .getOrElse('python')
+def textureDedupeTool = file('tools/texture_dedupe.py')
+def textureDedupeTests = file('tools/test_texture_dedupe.py')
+def textureDedupeConfig = file('config/texture-dedupe-native.json')
+def textureDedupeSourceId = 'erydon-native-mc1.21.1'
+def textureDedupeReportDir = layout.buildDirectory.dir('reports/texture-dedupe')
+def textureDedupeInventoryJson = textureDedupeReportDir.map {
+    it.file('inventory.json')
+}
+def textureDedupeInventoryCsv = textureDedupeReportDir.map {
+    it.file('inventory.csv')
+}
+def textureDedupePlan = textureDedupeReportDir.map {
+    it.file('native-plan.json')
+}
+def idMigrationTool = file('tools/id_migration.py')
+def idMigrationManifest = file('src/main/resources/data/erydon/id_migration.tsv')
+def idMigrationReport = layout.buildDirectory.file('reports/id-migration/source-audit.json')
+tasks.named('jar') {
+    exclude 'com/oliver/erydon/client/profile/ErydonSharedGeometryMetricsProvider*.class'
+    exclude 'com/oliver/erydon/client/profile/ErydonSharedGeometryMetricsDevelopmentSink*.class'
+    exclude 'com/oliver/erydon/client/profile/ErydonSharedGeometryBenchmarkHarness*.class'
+}
+
+tasks.register('validateSteepSlopeGeometry', JavaExec) {
+    group = 'verification'
+    description = 'Checks generated steep-slope corner geometry and UV consistency.'
+    dependsOn tasks.named('classes')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.oliver.erydon.client.model.SteepSlopeGeometryAudit'
+}
+
+tasks.register('validateSlopeWorldUvs', JavaExec) {
+    group = 'verification'
+    description = 'Checks standard-world CTM projection, joins, and stretch for every non-steep slope family.'
+    dependsOn tasks.named('classes')
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.oliver.erydon.client.model.SlopeWorldUvAudit'
+}
+
+tasks.register('textureDedupeInventory', Exec) {
+    group = 'texture deduplication'
+    description = 'Inventories canonical native PNG resources without changing the source tree.'
+    onlyIf { textureDedupeEnabled }
+    inputs.file(textureDedupeTool)
+    inputs.file(textureDedupeConfig)
+    inputs.files(fileTree('src/main/resources') {
+        include '**/*.json'
+        include '**/*.png'
+        include '**/*.png.mcmeta'
+        include '**/*.properties'
+        include '**/*.mtl'
+        include '**/*.obj'
+        include '**/*.txt'
+    })
+    outputs.files(textureDedupeInventoryJson, textureDedupeInventoryCsv)
+    doFirst {
+        textureDedupeReportDir.get().asFile.mkdirs()
+        commandLine textureDedupePython,
+                textureDedupeTool,
+                'inventory',
+                '--config', textureDedupeConfig,
+                '--json-out', textureDedupeInventoryJson.get().asFile,
+                '--csv-out', textureDedupeInventoryCsv.get().asFile
+    }
+}
+
+tasks.register('textureDedupePlan', Exec) {
+    group = 'texture deduplication'
+    description = 'Generates an exact-byte, source-scoped native texture alias plan.'
+    onlyIf { textureDedupeEnabled }
+    dependsOn tasks.named('textureDedupeInventory')
+    inputs.file(textureDedupeTool)
+    inputs.file(textureDedupeConfig)
+    inputs.file(textureDedupeInventoryJson)
+    outputs.file(textureDedupePlan)
+    doFirst {
+        textureDedupeReportDir.get().asFile.mkdirs()
+        commandLine textureDedupePython,
+                textureDedupeTool,
+                'plan',
+                '--config', textureDedupeConfig,
+                '--inventory', textureDedupeInventoryJson.get().asFile,
+                '--source', textureDedupeSourceId,
+                '--output', textureDedupePlan.get().asFile
+    }
+}
+
+tasks.register('testTextureDedupeTool', Exec) {
+    group = 'verification'
+    description = 'Runs deterministic tests for inventory, planning, application, validation and comparison.'
+    inputs.files(textureDedupeTool, textureDedupeTests)
+    inputs.property('python', project.ext.verificationPython(textureDedupePython))
+    project.ext.recordVerificationPass(delegate)
+    commandLine textureDedupePython,
+            '-m', 'unittest', 'tools/test_texture_dedupe.py', '-v'
+}
+
+tasks.register('auditErydonIdMigration', Exec) {
+    group = 'verification'
+    description = 'Checks the approved ID map, canonical resources, translations, and Quatrefoil coverage.'
+    inputs.files(idMigrationTool, idMigrationManifest)
+    inputs.files(fileTree('src/main/resources/assets/erydon/blockstates') { include '*.json' })
+    inputs.files(fileTree('src/main/resources/assets/erydon/models/item') { include '*.json' })
+    inputs.files(fileTree('src/main/resources/assets/erydon/lang') { include '*.json' })
+    inputs.files(fileTree('src/main/resources/data') { include '**/*.json' })
+    inputs.file(file('src/main/resources/assets/erydon/shaders/block.properties'))
+    outputs.file(idMigrationReport)
+    doFirst {
+        idMigrationReport.get().asFile.parentFile.mkdirs()
+        commandLine textureDedupePython,
+                idMigrationTool,
+                'audit',
+                '--manifest', idMigrationManifest,
+                '--repo', projectDir,
+                '--report', idMigrationReport.get().asFile
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('auditErydonIdMigration')
+}
+
+tasks.withType(ProcessResources).configureEach {
+    filteringCharset = 'UTF-8'
+    inputs.property('modVersion', project.version.toString())
+    inputs.property('familyCompatibilityGeneration', familyCompatibilityGeneration)
+    exclude('**/*.class', '**/*.jar', '**/*.zip', '**/*.log', '**/*.log.gz')
+}
+
+tasks.named('processResources') {
+    inputs.property('textureDedupeEnabled', textureDedupeEnabled)
+    if (textureDedupeEnabled) {
+        dependsOn tasks.named('textureDedupePlan')
+        inputs.files(textureDedupeTool, textureDedupeConfig, textureDedupePlan)
+    }
+    doFirst {
+        project.delete(fileTree(destinationDir) {
+            include 'assets/*/texture_aliases/**'
+            include 'assets/*/texture_blobs/**'
+            // Also clear logs copied by an earlier incremental resource build.
+            include '**/*.log', '**/*.log.gz'
+        })
+    }
+    doLast {
+        if (!textureDedupeEnabled) {
+            return
+        }
+        resourceExec.exec {
+            commandLine textureDedupePython,
+                    textureDedupeTool,
+                    'apply',
+                    '--config', textureDedupePlan.get().asFile,
+                    '--stage-root', destinationDir,
+                    '--report-out', textureDedupeReportDir.get().file('apply.json').asFile
+        }.assertNormalExitValue()
+        resourceExec.exec {
+            commandLine textureDedupePython,
+                    textureDedupeTool,
+                    'validate',
+                    '--config', textureDedupePlan.get().asFile,
+                    '--stage-root', destinationDir,
+                    '--report-out', textureDedupeReportDir.get().file('validate.json').asFile
+        }.assertNormalExitValue()
+    }
+}
+
+tasks.register('validateTextureAliases', Exec) {
+    group = 'verification'
+    description = 'Revalidates generated native alias manifests and canonical blobs.'
+    dependsOn tasks.named('processResources')
+    onlyIf { textureDedupeEnabled }
+    inputs.files(textureDedupeTool, textureDedupePlan)
+    inputs.dir(layout.buildDirectory.dir('resources/main'))
+    outputs.file(textureDedupeReportDir.map { it.file('validate-explicit.json') })
+    doFirst {
+        commandLine textureDedupePython,
+                textureDedupeTool,
+                'validate',
+                '--config', textureDedupePlan.get().asFile,
+                '--stage-root', layout.buildDirectory.dir('resources/main').get().asFile,
+                '--report-out', textureDedupeReportDir.get().file('validate-explicit.json').asFile
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('testTextureDedupeTool')
+    if (textureDedupeEnabled) {
+        dependsOn tasks.named('validateTextureAliases')
+    }
+}
+
+tasks.withType(Jar).configureEach {
+    zip64 = true
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    from('LICENSE') {
+        rename { "${it}_${project.base.archivesName.get()}" }
+    }
+    from('LICENSE-CODE.md') {
+        into 'META-INF/licenses'
+        rename { 'ERYDON-CODE.md' }
+    }
+    from('src/perf/TOOLKIT_LICENCE.txt') {
+        into 'META-INF/licenses'
+        rename { 'ERYDON-PERFORMANCE-TOOLKIT-MIT.txt' }
+    }
+    from('LICENSE-ASSETS.md') {
+        into 'META-INF/licenses'
+        rename { 'ERYDON-ASSETS.md' }
+    }
+    from('PRIOR-LICENSING.md') {
+        into 'META-INF/licenses'
+    }
+}
+
+tasks.register('verifyShowcaseStructures', JavaExec) {
+    group = 'verification'
+    description = 'Checks the packaged Georgian and Gothic block-type showcases.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.oliver.erydon.command.ShowcaseStructureAudit'
+    args file('src/main/resources/data/erydon/structure/showcase/blocktypes').absolutePath
+}
+
+tasks.register('verifyGeorgianShowcaseStructure') {
+    group = 'verification'
+    description = 'Compatibility alias for verifyShowcaseStructures.'
+    dependsOn tasks.named('verifyShowcaseStructures')
+}
+
+tasks.register('verifyAlcoveRunPartition', JavaExec) {
+    group = 'verification'
+    description = 'Checks Gothic/Georgian alcove run partitioning and facing-local left/right mapping.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.oliver.erydon.block.AlcoveRunPartitionAudit'
+}
+
+tasks.register('writeSharedGeometryParityDumps', JavaExec) {
+    group = 'verification'
+    description = 'Writes all-material Gothic-column baseline/prototype surface dumps for the external comparator.'
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.oliver.erydon.client.model.SharedGeometryParityDump'
+    args file('src/main/resources').absolutePath,
+            layout.buildDirectory.file('reports/erydon-shared-geometry/dumps/baseline.jsonl').get().asFile.absolutePath,
+            layout.buildDirectory.file('reports/erydon-shared-geometry/dumps/prototype.jsonl').get().asFile.absolutePath
+}
+
+tasks.register('auditErydonJar') {
+    group = 'verification'
+    description = 'Verifies release metadata, Synapheia CTM ownership, and smooth slope checks.'
+    dependsOn tasks.named('jar')
+    inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    inputs.properties(archiveName: base.archivesName.get(), modVersion: project.version.toString(),
+            minecraftVersion: minecraft_version, compatibilityGeneration: familyCompatibilityGeneration,
+            textureDedupe: textureDedupeEnabled)
+    inputs.files(fileTree('src/main/java') { include '**/*.java' })
+    inputs.files(fileTree('src/main/resources') { include '**/*.properties', 'erydon.mixins.json' })
+    inputs.property('sourcePngCount', providers.provider {
+        fileTree('src/main/resources') { include 'assets/**/*.png' }.files.size()
+    })
+    outputs.file(layout.buildDirectory.file('reports/erydon-jar-audit.txt'))
+
+    doLast {
+        def jarFile = tasks.named('jar').get().archiveFile.get().asFile
+        def reportDir = layout.buildDirectory.dir('reports').get().asFile
+        def reportFile = new File(reportDir, 'erydon-jar-audit.txt')
+        reportDir.mkdirs()
+
+        def yesNo = { value -> value ? 'yes' : 'no' }
+        def zip = new java.util.zip.ZipFile(jarFile)
+        try {
+            def entries = zip.entries().toList()
+            def entryNames = entries.collect { it.name }
+            def runtimeLogEntries = entryNames.findAll { name ->
+                def lowerName = name.toLowerCase(Locale.ROOT)
+                lowerName.endsWith('.log') || lowerName.endsWith('.log.gz')
+            }
+            def nestedContinuityJars = entryNames.findAll {
+                it.toLowerCase(Locale.ROOT).contains('continuity') && it.toLowerCase(Locale.ROOT).endsWith('.jar')
+            }
+            def readText = { entry ->
+                zip.getInputStream(entry).withCloseable { input ->
+                    input.getText('UTF-8')
+                }
+            }
+            def descriptor = zip.getEntry('META-INF/neoforge.mods.toml')
+            if (!descriptor || zip.getEntry('fabric.mod.json')) {
+                throw new GradleException("Expected a native NeoForge descriptor in ${jarFile}")
+            }
+            def data = org.tomlj.Toml.parse(readText(descriptor))
+            if (data.hasErrors()) throw new GradleException(data.errors().toString())
+            def mod = data.getArray('mods').getTable(0)
+            if (mod.getString('modId') != 'erydon') throw new GradleException('Unexpected mod ID')
+            def projectVersion = project.version.toString()
+            def embeddedVersion = mod.getString('version')
+            def expectedJarName = "${project.base.archivesName.get()}-${projectVersion}.jar"
+            def dependencies = data.getArray('dependencies.erydon').toList()
+                    .findAll { it.getString('type') == 'required' }
+                    .collectEntries { [(it.getString('modId')): it.getString('versionRange')] }
+            def configuredMixins = data.getArray('mixins').toList().collect { it.getString('config') }
+            def customMetadata = data.getTable('modproperties.erydon').toMap()
+            def requiredDependencies = [neoforge: "[${neo_version},21.2)", fabric_api: '[0.116.15,)',
+                                        minecraft: "[${minecraft_version}]"]
+            def metadataErrors = []
+            if (!runtimeLogEntries.isEmpty()) {
+                metadataErrors.add("release jar contains runtime logs: ${runtimeLogEntries}")
+            }
+            if (jarFile.name != expectedJarName) {
+                metadataErrors.add("jar filename '${jarFile.name}' does not match '${expectedJarName}'")
+            }
+            if (embeddedVersion != projectVersion) {
+                metadataErrors.add("embedded version '${embeddedVersion}' does not match project version '${projectVersion}'")
+            }
+            if (customMetadata['erydon:texture_alias_resolver'] != 1) {
+                metadataErrors.add("texture alias resolver capability is missing or not version 1")
+            }
+            if (customMetadata['erydon:family_compatibility_generation'] != familyCompatibilityGeneration) {
+                metadataErrors.add("family compatibility generation is missing or not ${familyCompatibilityGeneration}")
+            }
+            if (!configuredMixins.contains('erydon-texture-alias.mixins.json')) {
+                metadataErrors.add("required texture alias mixin config is missing")
+            }
+            if (!nestedContinuityJars.isEmpty()) {
+                metadataErrors.add('release jar still contains a nested Continuity jar')
+            }
+            requiredDependencies.each { key, expected ->
+                if (!dependencies.containsKey(key)) {
+                    metadataErrors.add("required dependency '${key}' is missing")
+                } else if (dependencies[key]?.toString() != expected) {
+                    metadataErrors.add("dependency '${key}' is '${dependencies[key]}' instead of '${expected}'")
+                }
+            }
+            def countJsonContaining = { prefix, nameNeedle, textNeedle ->
+                entries.count { entry ->
+                    def name = entry.name
+                    name.startsWith(prefix)
+                            && (nameNeedle == null || name.contains(nameNeedle))
+                            && name.endsWith('.json')
+                            && readText(entry).contains(textNeedle)
+                }
+            }
+
+            def ctmEntries = entries.findAll { entry ->
+                entry.name.startsWith('assets/minecraft/synapheia/erydon/') && entry.name.endsWith('.properties')
+            }
+            if (ctmEntries.isEmpty()) metadataErrors.add('no Synapheia rules were packaged')
+            if (entries.any { it.name ==~ /assets\/[^\/]+\/(optifine|mcpatcher)\/ctm\/.*\.properties/ }) {
+                metadataErrors.add('public CTM rules were packaged alongside Synapheia')
+            }
+            def ctmEntriesWithUtf8Bom = ctmEntries.findAll { entry ->
+                zip.getInputStream(entry).withCloseable { input ->
+                    input.read() == 0xef && input.read() == 0xbb && input.read() == 0xbf
+                }
+            }.collect { it.name }.sort()
+            def ctmMethods = new TreeMap<String, Integer>()
+            ctmEntries.each { entry ->
+                def properties = new Properties()
+                zip.getInputStream(entry).withCloseable { input ->
+                    properties.load(input)
+                }
+                def method = properties.getProperty('method', '').trim()
+                if (!method.isEmpty()) {
+                    ctmMethods[method] = (ctmMethods[method] ?: 0) + 1
+                }
+            }
+
+            def sha256Bytes = { byte[] bytes ->
+                java.util.HexFormat.of().formatHex(
+                        java.security.MessageDigest.getInstance('SHA-256').digest(bytes)
+                )
+            }
+            def sourceResourceRoot = file('src/main/resources').toPath()
+            def sourceProperties = new TreeMap<String, String>()
+            fileTree('src/main/resources') {
+                include '**/*.properties'
+            }.files.each { sourceFile ->
+                def relative = sourceResourceRoot.relativize(sourceFile.toPath())
+                        .toString()
+                        .replace('\\', '/')
+                sourceProperties[relative] = sha256Bytes(sourceFile.bytes)
+            }
+            def jarProperties = new TreeMap<String, String>()
+            entries.findAll { it.name.endsWith('.properties') }.each { entry ->
+                jarProperties[entry.name] = zip.getInputStream(entry).withCloseable {
+                    sha256Bytes(it.readAllBytes())
+                }
+            }
+            def propertiesSetHash = { Map<String, String> values ->
+                def canonical = values.collect { key, value -> "${key}=${value}\n" }
+                        .join('')
+                        .getBytes('UTF-8')
+                sha256Bytes(canonical)
+            }
+            def sourcePropertiesHash = propertiesSetHash(sourceProperties)
+            def jarPropertiesHash = propertiesSetHash(jarProperties)
+            if (sourceProperties != jarProperties) {
+                metadataErrors.add("packaged .properties set or bytes differ from canonical source")
+            }
+
+            def aliasManifestEntries = entries.findAll {
+                it.name ==~ /assets\/[^\/]+\/texture_aliases\/v1\.json/
+            }
+            def aliasCount = aliasManifestEntries.sum { entry ->
+                def manifest = new groovy.json.JsonSlurper().parseText(readText(entry))
+                manifest.aliases instanceof List ? manifest.aliases.size() : 0
+            } ?: 0
+            def blobCount = entries.count {
+                it.name ==~ /assets\/[^\/]+\/texture_blobs\/[0-9a-f]{64}\.png/
+            }
+            def archivePngCount = entries.count {
+                it.name.startsWith('assets/') && it.name.endsWith('.png')
+            }
+            def sourcePngCount = fileTree('src/main/resources') {
+                include 'assets/**/*.png'
+            }.files.size()
+            def logicalPngCount = archivePngCount - blobCount + aliasCount
+            if (textureDedupeEnabled) {
+                if (aliasManifestEntries.isEmpty() || aliasCount == 0 || blobCount == 0) {
+                    metadataErrors.add("deduplicated build has no usable texture alias manifest")
+                }
+                if (logicalPngCount != sourcePngCount) {
+                    metadataErrors.add("deduplicated logical PNG count ${logicalPngCount} differs from source ${sourcePngCount}")
+                }
+            } else {
+                if (!aliasManifestEntries.isEmpty() || blobCount != 0) {
+                    metadataErrors.add("physical fallback unexpectedly contains texture aliases")
+                }
+                if (archivePngCount != sourcePngCount) {
+                    metadataErrors.add("physical fallback PNG count ${archivePngCount} differs from source ${sourcePngCount}")
+                }
+            }
+
+            def sourceFiles = fileTree('src/main/java') { include '**/*.java' }.files
+            def sourceTexts = sourceFiles.collectEntries { [(it): it.getText('UTF-8')] }
+            def allSource = sourceTexts.values().join('\n')
+            def mixinsSource = file('src/main/resources/erydon.mixins.json').text
+            def classifierSource = file('src/main/java/com/oliver/erydon/client/model/ErydonSlopeModelClassifier.java').text
+            def ctmServiceSource = file('src/main/java/com/oliver/erydon/client/model/ErydonCtmService.java').text
+
+            def lines = [
+                    "jar filename: ${jarFile.name}",
+                    "Gradle project version: ${projectVersion}",
+                    "embedded neoforge.mods.toml version: ${embeddedVersion}",
+                    "texture deduplication enabled: ${yesNo(textureDedupeEnabled)}",
+                    "texture alias manifests: ${aliasManifestEntries.size()}",
+                    "texture aliases: ${aliasCount}",
+                    "canonical texture blobs: ${blobCount}",
+                    "physical PNG files: ${archivePngCount}",
+                    "logical PNG files: ${logicalPngCount}",
+                    "canonical source PNG files: ${sourcePngCount}",
+                    ".properties files: ${jarProperties.size()}",
+                    ".properties exact set/hash: ${jarPropertiesHash}",
+                    ".properties matches source byte-for-byte: ${yesNo(sourceProperties == jarProperties)}",
+                    "required dependencies: ${requiredDependencies.collect { key, value -> "${key}=${dependencies[key]}" }.join(', ')}",
+                    "release metadata consistent: ${yesNo(metadataErrors.isEmpty())}",
+                    "runtime log files: ${runtimeLogEntries.size()}",
+                    "nested Continuity jar absent: ${yesNo(nestedContinuityJars.isEmpty())}",
+                    "CTM property files found: ${ctmEntries.size()}",
+                    "CTM property files with UTF-8 BOM: ${ctmEntriesWithUtf8Bom.size()}",
+                    "CTM methods found: ${ctmMethods.collect { key, value -> "${key}=${value}" }.join(', ')}",
+                    "slope item old stepped parent refs: ${countJsonContaining('assets/erydon/models/item/', 'slope', 'erydon:block/slope/')}",
+                    "placed slope blockstate old tree refs: ${countJsonContaining('assets/erydon/blockstates/', 'slope', 'erydon:block/slope/')}",
+                    "active old slope tree refs: ${entries.count { entry -> entry.name.endsWith('.json') && !entry.name.startsWith('assets/erydon/models/block/slope/') && readText(entry).contains('erydon:block/slope/') }}",
+                    "internal wrapped slope models: ${entryNames.count { it.startsWith('assets/erydon/models/block/internal/wrapped/') && it.contains('slope') && it.endsWith('.json') }}",
+                    "glazing slope paths classified: ${yesNo(classifierSource.contains('isGlazingPath') && classifierSource.contains('return Family.NONE;'))}",
+                    "legacy CTM gate mixin removed from source: ${yesNo(!allSource.contains('ModelWrappingHandlerMixin') && !allSource.contains('createBlockStateModelIdMap'))}",
+                    "narrow Continuity compatibility mixin configured: ${yesNo(mixinsSource.contains('client.compat.continuity.SynapheiaOwnershipMixin'))}",
+                    "ArdaGrass mixin removed from source/config: ${yesNo(!allSource.contains('ArdaGrassBakedModel') && !mixinsSource.contains('ardagrass'))}",
+                    "hard-coded Conquest grass IDs absent: ${yesNo(!allSource.contains('clover_covered_grass') && !allSource.contains('taiga_grass'))}",
+                    "legacy CTM global config overrides absent: ${yesNo(!allSource.contains('erydon.continuity.mode') && !allSource.contains('erydon.continuity.max_ctm_states') && !allSource.contains('erydon.continuity.disable_global_emissive'))}",
+                    "Synapheia production rule loader present: ${yesNo(allSource.contains('class SynapheiaManifest') && allSource.contains('OVERLAY_CTM'))}",
+                    "ErydonCtmService still handles smooth slope CTM: ${yesNo(ctmServiceSource.contains('slopeCtmSetName') && ctmServiceSource.contains('resolveSlopeRepeatSprite'))}"
+            ]
+
+            reportFile.text = lines.join(System.lineSeparator()) + System.lineSeparator()
+            logger.lifecycle("ERYDON jar audit written to ${reportFile}")
+            lines.each { logger.lifecycle(it) }
+            if (!ctmEntriesWithUtf8Bom.isEmpty()) {
+                throw new GradleException("CTM property files must not start with a UTF-8 BOM. First affected file: ${ctmEntriesWithUtf8Bom.first()}")
+            }
+            if (!metadataErrors.isEmpty()) {
+                throw new GradleException("ERYDON release metadata verification failed: ${metadataErrors.join('; ')}")
+            }
+        } finally {
+            zip.close()
+        }
+    }
+}
+
+apply from: 'gradle/erydon-asset-audit.gradle'
+apply from: 'gradle/erydon-state-audit.gradle'
+apply from: 'gradle/erydon-dynamic-model-audit.gradle'
+apply from: 'gradle/erydon-ctm-path-audit.gradle'
+apply from: 'gradle/erydon-model-geometry-safety.gradle'
+apply from: 'gradle/branding-validation.gradle'
+
+// Only the native compile and test classpaths require optional API symbols.
+configurations.testCompileOnly.extendsFrom(configurations.compileOnly)
+dependencies {
+    testImplementation('maven.modrinth:worldedit:WTAFvuRx') { transitive = false }
+}
+
+if (providers.gradleProperty('erydon.frameRecorder').getOrElse('false') == 'true') {
+    apply from: 'gradle/erydon-frame-recorder.gradle'
+}

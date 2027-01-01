@@ -1,0 +1,714 @@
+package com.oliver.erydon.client.model;
+
+import com.oliver.erydon.client.model.ErydonCtmService.FaceSprites;
+import com.oliver.erydon.Erydon;
+import com.oliver.erydon.migration.ErydonIdMigration;
+import com.oliver.erydon.block.ShallowSlopeBlock;
+import net.fabricmc.fabric.api.renderer.v1.mesh.QuadEmitter;
+import net.fabricmc.fabric.api.renderer.v1.model.FabricBakedModel;
+import net.fabricmc.fabric.api.renderer.v1.render.RenderContext;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.ItemOverrides;
+import net.minecraft.client.renderer.block.model.ItemTransforms;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.inventory.InventoryMenu;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.BlockAndTintGetter;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+
+public final class ShallowSlopeBakedModel implements BakedModel, FabricBakedModel {
+    private static final String MODEL_PATH = "block/slope/shallow/";
+    public static final String[] MODEL_SUFFIXES = {"", "_inner", "_outer"};
+    private static final int SIDE_STEPS = 16;
+    private static final float MIN_SIDE_HEIGHT = 0.001F;
+
+    private final BakedModel wrapped;
+    private final TextureAtlasSprite particle;
+    private final ItemTransforms transformation;
+    private final Map<BlockState, List<BakedQuad>> quadCache = new ConcurrentHashMap<>();
+
+    public ShallowSlopeBakedModel(BakedModel wrapped) {
+        this(wrapped, ErydonSlopeModelClassifier.Family.SHALLOW_LOWER);
+    }
+
+    public ShallowSlopeBakedModel(BakedModel wrapped, ErydonSlopeModelClassifier.Family family) {
+        this.wrapped = wrapped;
+        this.particle = wrapped.getParticleIcon();
+        this.transformation = ErydonSlopeItemTransforms.forFamily(family, wrapped.getTransforms());
+    }
+
+    @Override
+    public boolean isVanillaAdapter() {
+        return false;
+    }
+
+    @Override
+    @SuppressWarnings("removal")
+    public void emitBlockQuads(BlockAndTintGetter view,
+                               BlockState state,
+                               BlockPos pos,
+                               Supplier<RandomSource> randomSupplier,
+                               RenderContext context) {
+        if (!(state.getBlock() instanceof ShallowSlopeBlock)
+                || !state.hasProperty(ShallowSlopeBlock.FACING)
+                || !state.hasProperty(ShallowSlopeBlock.SHAPE)
+                || !state.hasProperty(ShallowSlopeBlock.HALF)) {
+            context.fallbackConsumer().accept(wrapped);
+            return;
+        }
+
+        boolean occlusion = SlopeNeighbourOcclusion.push(view, state, pos, context);
+        Half half = state.getValue(ShallowSlopeBlock.HALF);
+        int lighting = ColumnMeshLighting.pushRoof(view, pos, half);
+        try {
+            int xDegrees = half == Half.TOP ? 180 : 0;
+            int yDegrees = state.getValue(ShallowSlopeBlock.SHAPE) == ShallowSlopeBlock.SlopeShape.STRAIGHT
+                    ? rotationForFacing(state.getValue(ShallowSlopeBlock.FACING))
+                    : normalRotationForState(state);
+            FixedSlopeRotation transform = FixedSlopeRotation.of(xDegrees, yDegrees);
+            FaceSprites sprites = ErydonCtmService.slopeSprites(state, pos, particle);
+            boolean upperVariant = isUpperVariant(state);
+            if (state.getValue(ShallowSlopeBlock.SHAPE) != ShallowSlopeBlock.SlopeShape.STRAIGHT) {
+                emitNativeCornerSlope(state, context, sprites, transform, upperVariant);
+            } else {
+                emitNativeStraightSlope(context, sprites, transform, upperVariant);
+            }
+        } finally {
+            ColumnMeshLighting.restore(lighting);
+            if (occlusion) context.popTransform();
+        }
+    }
+
+    private static void emitNativeCornerSlope(BlockState state, RenderContext context, FaceSprites sprites, FixedSlopeRotation transform, boolean upperVariant) {
+        if (isOuterCorner(state.getValue(ShallowSlopeBlock.SHAPE))) {
+            emitNativeOuterCorner(context, sprites, transform, upperVariant);
+        } else {
+            emitNativeInnerCorner(context, sprites, transform, upperVariant);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("removal")
+    public void emitItemQuads(ItemStack stack, Supplier<RandomSource> randomSupplier, RenderContext context) {
+        ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
+        boolean upperVariant = ErydonSlopeModelClassifier.familyForId(itemId)
+                == ErydonSlopeModelClassifier.Family.SHALLOW_UPPER;
+        emitNativeStraightSlope(context, face -> particle, FixedSlopeRotation.of(0, 0), upperVariant);
+    }
+
+    private static void emitNativeStraightSlope(RenderContext context, FaceSprites sprites, FixedSlopeRotation transform, boolean upperVariant) {
+        emitStraightGeometry(nativeSink(context.getEmitter(), sprites, transform), upperVariant);
+    }
+
+    private static void emitNativeOuterCorner(RenderContext context, FaceSprites sprites, FixedSlopeRotation transform, boolean upperVariant) {
+        emitOuterGeometry(nativeSink(context.getEmitter(), sprites, transform), upperVariant);
+    }
+
+    private static void emitNativeInnerCorner(RenderContext context, FaceSprites sprites, FixedSlopeRotation transform, boolean upperVariant) {
+        emitInnerGeometry(nativeSink(context.getEmitter(), sprites, transform), upperVariant);
+    }
+
+    private static GeometrySink nativeSink(QuadEmitter emitter, FaceSprites sprites, FixedSlopeRotation transform) {
+        return (face,
+                x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                u0, v0, u1, v1, u2, v2, u3, v3) -> emitQuad(emitter, sprites, transform, face,
+                x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                u0, v0, u1, v1, u2, v2, u3, v3);
+    }
+
+    @FunctionalInterface
+    private interface GeometrySink {
+        void quad(Direction face,
+                  float x0, float y0, float z0, float x1, float y1, float z1,
+                  float x2, float y2, float z2, float x3, float y3, float z3,
+                  float u0, float v0, float u1, float v1, float u2, float v2, float u3, float v3);
+    }
+
+    private static void emitStraightGeometry(GeometrySink sink, boolean upperVariant) {
+        float westHeight = heightAt(upperVariant, 0.0F);
+        float eastHeight = heightAt(upperVariant, 1.0F);
+
+        sink.quad(Direction.UP,
+                0.0F, westHeight, 0.0F,
+                0.0F, westHeight, 1.0F,
+                1.0F, eastHeight, 1.0F,
+                1.0F, eastHeight, 0.0F,
+                0.0F, 0.0F,
+                0.0F, 16.0F,
+                16.0F, 16.0F,
+                16.0F, 0.0F);
+        sink.quad(Direction.WEST,
+                0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, westHeight, 1.0F,
+                0.0F, westHeight, 0.0F,
+                0.0F, 16.0F,
+                16.0F, 16.0F,
+                16.0F, 0.0F,
+                0.0F, 0.0F);
+        if (eastHeight > 0.0F) {
+            sink.quad(Direction.EAST,
+                    1.0F, 0.0F, 0.0F,
+                    1.0F, eastHeight, 0.0F,
+                    1.0F, eastHeight, 1.0F,
+                    1.0F, 0.0F, 1.0F,
+                    0.0F, 16.0F,
+                    0.0F, (1.0F - eastHeight) * 16.0F,
+                    16.0F, (1.0F - eastHeight) * 16.0F,
+                    16.0F, 16.0F);
+        }
+        sink.quad(Direction.DOWN,
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 1.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, 0.0F,
+                16.0F, 0.0F,
+                16.0F, 16.0F,
+                0.0F, 16.0F);
+
+        emitSideStrips(sink, Direction.NORTH, 0.0F, upperVariant);
+        emitSideStrips(sink, Direction.SOUTH, 1.0F, upperVariant);
+    }
+
+    private static void emitOuterGeometry(GeometrySink sink, boolean upperVariant) {
+
+        sink.quad(Direction.DOWN,
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 1.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, 0.0F,
+                16.0F, 0.0F,
+                16.0F, 16.0F,
+                0.0F, 16.0F);
+
+        emitNorthOuterCorner(sink, upperVariant);
+        emitWestOuterCorner(sink, upperVariant);
+        emitOuterUpperBaseEnds(sink, upperVariant);
+        emitOuterSlopeFaces(sink, upperVariant);
+    }
+
+    private static void emitInnerGeometry(GeometrySink sink, boolean upperVariant) {
+        float westHeight = heightAt(upperVariant, 0.0F);
+        float southHeight = heightFromZ(upperVariant, 1.0F);
+
+        sink.quad(Direction.DOWN,
+                0.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 0.0F,
+                1.0F, 0.0F, 1.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, 0.0F,
+                16.0F, 0.0F,
+                16.0F, 16.0F,
+                0.0F, 16.0F);
+        sink.quad(Direction.WEST,
+                0.0F, 0.0F, 0.0F,
+                0.0F, 0.0F, 1.0F,
+                0.0F, westHeight, 1.0F,
+                0.0F, westHeight, 0.0F,
+                0.0F, 16.0F,
+                16.0F, 16.0F,
+                16.0F, 0.0F,
+                0.0F, 0.0F);
+        sink.quad(Direction.SOUTH,
+                0.0F, 0.0F, 1.0F,
+                1.0F, 0.0F, 1.0F,
+                1.0F, southHeight, 1.0F,
+                0.0F, southHeight, 1.0F,
+                0.0F, 16.0F,
+                16.0F, 16.0F,
+                16.0F, 0.0F,
+                0.0F, 0.0F);
+
+        emitNorthInnerCorner(sink, upperVariant);
+        emitEastInnerCorner(sink, upperVariant);
+        emitInnerSlopeFaces(sink, upperVariant);
+    }
+
+    private static void emitSideStrips(GeometrySink sink, Direction face, float z, boolean upperVariant) {
+        float h0 = heightAt(upperVariant, 0.0F);
+        float h1 = Math.max(heightAt(upperVariant, 1.0F), MIN_SIDE_HEIGHT);
+        if (face == Direction.NORTH) {
+            sink.quad(face,
+                    0.0F, 0.0F, z,
+                    0.0F, h0, z,
+                    1.0F, h1, z,
+                    1.0F, 0.0F, z,
+                    0.0F, 16.0F,
+                    0.0F, (1.0F - h0) * 16.0F,
+                    16.0F, (1.0F - h1) * 16.0F,
+                    16.0F, 16.0F);
+        } else {
+            sink.quad(face,
+                    0.0F, 0.0F, z,
+                    1.0F, 0.0F, z,
+                    1.0F, h1, z,
+                    0.0F, h0, z,
+                    0.0F, 16.0F,
+                    16.0F, 16.0F,
+                    16.0F, (1.0F - h1) * 16.0F,
+                    0.0F, (1.0F - h0) * 16.0F);
+        }
+    }
+
+    private static void emitNorthOuterCorner(GeometrySink sink, boolean upperVariant) {
+        for (int i = 0; i < SIDE_STEPS; i++) {
+            float x0 = (float) i / SIDE_STEPS;
+            float x1 = (float) (i + 1) / SIDE_STEPS;
+            float h0 = heightAt(upperVariant, x0);
+            float h1 = heightAt(upperVariant, x1);
+            sink.quad(Direction.NORTH,
+                    x0, 0.0F, 0.0F,
+                    x0, h0, 0.0F,
+                    x1, h1, 0.0F,
+                    x1, 0.0F, 0.0F,
+                    x0 * 16.0F, 16.0F,
+                    x0 * 16.0F, (1.0F - h0) * 16.0F,
+                    x1 * 16.0F, (1.0F - h1) * 16.0F,
+                    x1 * 16.0F, 16.0F);
+        }
+    }
+
+    private static void emitWestOuterCorner(GeometrySink sink, boolean upperVariant) {
+        for (int i = 0; i < SIDE_STEPS; i++) {
+            float z0 = (float) i / SIDE_STEPS;
+            float z1 = (float) (i + 1) / SIDE_STEPS;
+            float h0 = heightAt(upperVariant, z0);
+            float h1 = heightAt(upperVariant, z1);
+            sink.quad(Direction.WEST,
+                    0.0F, 0.0F, z0,
+                    0.0F, 0.0F, z1,
+                    0.0F, h1, z1,
+                    0.0F, h0, z0,
+                    z0 * 16.0F, 16.0F,
+                    z1 * 16.0F, 16.0F,
+                    z1 * 16.0F, (1.0F - h1) * 16.0F,
+                    z0 * 16.0F, (1.0F - h0) * 16.0F);
+        }
+    }
+
+    private static void emitOuterUpperBaseEnds(GeometrySink sink, boolean upperVariant) {
+        if (!upperVariant) {
+            return;
+        }
+
+        float base = 0.5F;
+        sink.quad(Direction.EAST,
+                1.0F, 0.0F, 0.0F,
+                1.0F, base, 0.0F,
+                1.0F, base, 1.0F,
+                1.0F, 0.0F, 1.0F,
+                0.0F, 16.0F,
+                0.0F, 8.0F,
+                16.0F, 8.0F,
+                16.0F, 16.0F);
+        sink.quad(Direction.SOUTH,
+                0.0F, 0.0F, 1.0F,
+                1.0F, 0.0F, 1.0F,
+                1.0F, base, 1.0F,
+                0.0F, base, 1.0F,
+                0.0F, 16.0F,
+                16.0F, 16.0F,
+                16.0F, 8.0F,
+                0.0F, 8.0F);
+    }
+
+    private static void emitOuterSlopeFaces(GeometrySink sink, boolean upperVariant) {
+        for (int i = 0; i < SIDE_STEPS; i++) {
+            float t0 = (float) i / SIDE_STEPS;
+            float t1 = (float) (i + 1) / SIDE_STEPS;
+            float h0 = heightAt(upperVariant, t0);
+            float h1 = heightAt(upperVariant, t1);
+
+            sink.quad(Direction.UP,
+                    t0, h0, 0.0F,
+                    t0, h0, t0,
+                    t1, h1, t1,
+                    t1, h1, 0.0F,
+                    t0 * 16.0F, 0.0F,
+                    t0 * 16.0F, t0 * 16.0F,
+                    t1 * 16.0F, t1 * 16.0F,
+                    t1 * 16.0F, 0.0F);
+            sink.quad(Direction.UP,
+                    0.0F, h0, t0,
+                    0.0F, h1, t1,
+                    t1, h1, t1,
+                    t0, h0, t0,
+                    0.0F, t0 * 16.0F,
+                    0.0F, t1 * 16.0F,
+                    t1 * 16.0F, t1 * 16.0F,
+                    t0 * 16.0F, t0 * 16.0F);
+        }
+    }
+
+    private static void emitNorthInnerCorner(GeometrySink sink, boolean upperVariant) {
+        emitNorthOuterCorner(sink, upperVariant);
+    }
+
+    private static void emitEastInnerCorner(GeometrySink sink, boolean upperVariant) {
+        for (int i = 0; i < SIDE_STEPS; i++) {
+            float z0 = (float) i / SIDE_STEPS;
+            float z1 = (float) (i + 1) / SIDE_STEPS;
+            float h0 = heightFromZ(upperVariant, z0);
+            float h1 = heightFromZ(upperVariant, z1);
+            sink.quad(Direction.EAST,
+                    1.0F, 0.0F, z0,
+                    1.0F, h0, z0,
+                    1.0F, h1, z1,
+                    1.0F, 0.0F, z1,
+                    z0 * 16.0F, 16.0F,
+                    z0 * 16.0F, (1.0F - h0) * 16.0F,
+                    z1 * 16.0F, (1.0F - h1) * 16.0F,
+                    z1 * 16.0F, 16.0F);
+        }
+    }
+
+    private static void emitInnerSlopeFaces(GeometrySink sink, boolean upperVariant) {
+        for (int i = 0; i < SIDE_STEPS; i++) {
+            float t0 = (float) i / SIDE_STEPS;
+            float t1 = (float) (i + 1) / SIDE_STEPS;
+            float h0 = heightAt(upperVariant, t0);
+            float h1 = heightAt(upperVariant, t1);
+            float e0 = 1.0F - t0;
+            float e1 = 1.0F - t1;
+
+            sink.quad(Direction.UP,
+                    t0, h0, 0.0F,
+                    t0, h0, e0,
+                    t1, h1, e1,
+                    t1, h1, 0.0F,
+                    t0 * 16.0F, 0.0F,
+                    t0 * 16.0F, e0 * 16.0F,
+                    t1 * 16.0F, e1 * 16.0F,
+                    t1 * 16.0F, 0.0F);
+            sink.quad(Direction.UP,
+                    t0, h0, e0,
+                    1.0F, h0, e0,
+                    1.0F, h1, e1,
+                    t1, h1, e1,
+                    t0 * 16.0F, e0 * 16.0F,
+                    16.0F, e0 * 16.0F,
+                    16.0F, e1 * 16.0F,
+                    t1 * 16.0F, e1 * 16.0F);
+        }
+    }
+
+    private static void emitQuad(QuadEmitter emitter,
+                                 FaceSprites sprites,
+                                 FixedSlopeRotation transform,
+                                 Direction nominalFace,
+                                 float x0, float y0, float z0,
+                                 float x1, float y1, float z1,
+                                 float x2, float y2, float z2,
+                                 float x3, float y3, float z3,
+                                 float u0, float v0,
+                                 float u1, float v1,
+                                 float u2, float v2,
+                                 float u3, float v3) {
+        Direction cullFace = SlopeQuadUtil.boundaryCullFace(nominalFace,
+                x0, y0, z0,
+                x1, y1, z1,
+                x2, y2, z2,
+                x3, y3, z3);
+
+        Direction finalFace = transform.mapFace(nominalFace);
+        transform.writePosition(emitter, 0, x0, y0, z0);
+        transform.writePosition(emitter, 1, x1, y1, z1);
+        transform.writePosition(emitter, 2, x2, y2, z2);
+        transform.writePosition(emitter, 3, x3, y3, z3);
+        emitter.uv(0,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x0, y0, z0, u0, v0),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x0, y0, z0, u0, v0));
+        emitter.uv(1,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x1, y1, z1, u1, v1),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x1, y1, z1, u1, v1));
+        emitter.uv(2,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x2, y2, z2, u2, v2),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x2, y2, z2, u2, v2));
+        emitter.uv(3,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x3, y3, z3, u3, v3),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x3, y3, z3, u3, v3));
+        emitter.color(-1, -1, -1, -1);
+        emitter.cullFace(cullFace == null ? null : transform.mapFace(cullFace));
+        emitter.nominalFace(finalFace);
+        TextureAtlasSprite sprite = sprites.sprite(finalFace);
+        SlopePomQuads.emit(emitter, sprite);
+    }
+
+    private static int rotationForFacing(Direction facing) {
+        return switch (facing) {
+            case EAST -> 0;
+            case SOUTH -> 90;
+            case WEST -> 180;
+            case NORTH -> 270;
+            default -> 0;
+        };
+    }
+
+    private static boolean isOuterCorner(ShallowSlopeBlock.SlopeShape shape) {
+        return shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT || shape == ShallowSlopeBlock.SlopeShape.OUTER_RIGHT;
+    }
+
+    private static boolean isUpperVariant(BlockState state) {
+        ResourceLocation blockId = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        return ErydonSlopeModelClassifier.familyForId(blockId)
+                == ErydonSlopeModelClassifier.Family.SHALLOW_UPPER;
+    }
+
+    private static float heightAt(boolean upperVariant, float x) {
+        float base = upperVariant ? 0.5F : 0.0F;
+        return base + 0.5F * (1.0F - x);
+    }
+
+    private static float heightFromZ(boolean upperVariant, float z) {
+        float base = upperVariant ? 0.5F : 0.0F;
+        return base + 0.5F * z;
+    }
+
+    public static ResourceLocation modelId(String blockPath, String suffix) {
+        String resourcePath = ErydonIdMigration.legacyResourcePath(blockPath);
+        boolean aged = resourcePath.endsWith("_aged");
+        String basePath = aged ? resourcePath.substring(0, resourcePath.length() - "_aged".length()) : resourcePath;
+        return ResourceLocation.fromNamespaceAndPath(Erydon.MOD_ID, MODEL_PATH + basePath + suffix + (aged ? "_aged" : ""));
+    }
+    private static int repeatTileIndex(BlockPos pos, Direction face) {
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        int tileX;
+        int tileY;
+
+        switch (face) {
+            case DOWN -> {
+                tileX = x;
+                tileY = -z - 1;
+            }
+            case UP -> {
+                tileX = x;
+                tileY = z;
+            }
+            case NORTH -> {
+                tileX = -x - 1;
+                tileY = -y;
+            }
+            case SOUTH -> {
+                tileX = x;
+                tileY = -y;
+            }
+            case WEST -> {
+                tileX = z;
+                tileY = -y;
+            }
+            case EAST -> {
+                tileX = -z - 1;
+                tileY = -y;
+            }
+            default -> {
+                tileX = 0;
+                tileY = 0;
+            }
+        }
+
+        return Math.floorMod(tileY, 6) * 6 + Math.floorMod(tileX, 6);
+    }
+
+
+    private static int normalRotationForState(BlockState state) {
+        return com.oliver.erydon.block.SlopeOrientation.shallow(state.getValue(ShallowSlopeBlock.FACING),
+                state.getValue(ShallowSlopeBlock.HALF),state.getValue(ShallowSlopeBlock.SHAPE));
+    }
+
+    private static int cornerRotationForState(BlockState state) {
+        Direction facing = state.getValue(ShallowSlopeBlock.FACING);
+        Half half = state.getValue(ShallowSlopeBlock.HALF);
+        ShallowSlopeBlock.SlopeShape shape = state.getValue(ShallowSlopeBlock.SHAPE);
+        Direction adjustedFacing = facing;
+
+        if (shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT || shape == ShallowSlopeBlock.SlopeShape.OUTER_RIGHT) {
+            adjustedFacing = adjustedFacing.getClockWise();
+        }
+
+        int yDegrees = rotationForFacing(adjustedFacing);
+
+        if (shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT || shape == ShallowSlopeBlock.SlopeShape.OUTER_RIGHT) {
+            yDegrees = (yDegrees + 270) % 360;
+        }
+
+        if (facing == Direction.NORTH || facing == Direction.SOUTH) {
+            yDegrees = (yDegrees + 180) % 360;
+        }
+
+        return Math.floorMod(yDegrees + cornerStrikeExtraRotation(facing, half, shape), 360);
+    }
+
+    private static int cornerStrikeExtraRotation(Direction facing, Half half, ShallowSlopeBlock.SlopeShape shape) {
+        if (half == Half.BOTTOM) {
+            if (facing == Direction.EAST && shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT) return 180;
+            if (facing == Direction.NORTH && shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT) return 180;
+            if (facing == Direction.WEST && shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT) return 180;
+            if (facing == Direction.NORTH && shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT) return 180;
+            if (facing == Direction.SOUTH && shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT) return 180;
+            if (facing == Direction.SOUTH && shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT) return 180;
+            if (facing == Direction.WEST && shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT) return 180;
+            if (facing == Direction.EAST && shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT) return 180;
+            return 0;
+        }
+
+        if (shape == ShallowSlopeBlock.SlopeShape.INNER_LEFT) return 90;
+        if (shape == ShallowSlopeBlock.SlopeShape.INNER_RIGHT) return 270;
+        if (shape == ShallowSlopeBlock.SlopeShape.OUTER_LEFT) return 90;
+        if (shape == ShallowSlopeBlock.SlopeShape.OUTER_RIGHT) return 270;
+
+        return 0;
+    }
+
+    private static void emitTransformed(RenderContext context, BakedModel model, int xDegrees, int yDegrees) {
+        if (Math.floorMod(xDegrees, 360) == 0 && Math.floorMod(yDegrees, 360) == 0) {
+            context.fallbackConsumer().accept(model);
+            return;
+        }
+
+        context.pushTransform(FixedSlopeRotation.of(xDegrees, yDegrees));
+        context.fallbackConsumer().accept(model);
+        context.popTransform();
+    }
+
+    @Override
+    public List<BakedQuad> getQuads(BlockState state, Direction face, RandomSource random) {
+        if (state == null || !(state.getBlock() instanceof ShallowSlopeBlock)) {
+            return Collections.emptyList();
+        }
+
+        return AxiomFallbackQuads.filterByFace(quadCache.computeIfAbsent(state, this::smoothQuads), face);
+    }
+
+    private List<BakedQuad> smoothQuads(BlockState state) {
+        ShallowSlopeBlock.SlopeShape shape = state.getValue(ShallowSlopeBlock.SHAPE);
+        int xDegrees = state.getValue(ShallowSlopeBlock.HALF) == Half.TOP ? 180 : 0;
+        int yDegrees = shape == ShallowSlopeBlock.SlopeShape.STRAIGHT
+                ? rotationForFacing(state.getValue(ShallowSlopeBlock.FACING))
+                : normalRotationForState(state);
+        return previewQuads(particle, isUpperVariant(state), shape, xDegrees, yDegrees);
+    }
+
+    // Axiom uses vanilla quads; share the placed geometry so variant heights,
+    // corner profiles and closing faces cannot diverge from the hologram.
+    static List<BakedQuad> previewQuads(TextureAtlasSprite sprite, boolean upperVariant,
+                                      ShallowSlopeBlock.SlopeShape shape, int xDegrees, int yDegrees) {
+        List<BakedQuad> quads = new ArrayList<>();
+        GeometrySink sink = (face,
+                x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                u0, v0, u1, v1, u2, v2, u3, v3) -> addBakedQuad(quads, sprite, face, xDegrees, yDegrees,
+                x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3,
+                u0, v0, u1, v1, u2, v2, u3, v3);
+        if (shape == ShallowSlopeBlock.SlopeShape.STRAIGHT) {
+            emitStraightGeometry(sink, upperVariant);
+        } else if (isOuterCorner(shape)) {
+            emitOuterGeometry(sink, upperVariant);
+        } else {
+            emitInnerGeometry(sink, upperVariant);
+        }
+        return List.copyOf(quads);
+    }
+
+    private static void addBakedQuad(List<BakedQuad> quads,
+                                     TextureAtlasSprite sprite,
+                                     Direction nominalFace,
+                                     int xDegrees,
+                                     int yDegrees,
+                                     float x0, float y0, float z0,
+                                     float x1, float y1, float z1,
+                                     float x2, float y2, float z2,
+                                     float x3, float y3, float z3,
+                                     float u0, float v0,
+                                     float u1, float v1,
+                                     float u2, float v2,
+                                     float u3, float v3) {
+        int[] data = new int[32];
+        FixedSlopeRotation transform = FixedSlopeRotation.of(xDegrees, yDegrees);
+
+        Direction finalFace = transform.mapFace(nominalFace);
+        packVertex(data, 0, sprite, transform, x0, y0, z0,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x0, y0, z0, u0, v0),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x0, y0, z0, u0, v0));
+        packVertex(data, 1, sprite, transform, x1, y1, z1,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x1, y1, z1, u1, v1),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x1, y1, z1, u1, v1));
+        packVertex(data, 2, sprite, transform, x2, y2, z2,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x2, y2, z2, u2, v2),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x2, y2, z2, u2, v2));
+        packVertex(data, 3, sprite, transform, x3, y3, z3,
+                SlopeWorldUv.projectedU(transform, nominalFace, finalFace, x3, y3, z3, u3, v3),
+                SlopeWorldUv.projectedV(transform, nominalFace, finalFace, x3, y3, z3, u3, v3));
+
+        quads.add(new BakedQuad(data, -1, finalFace, sprite, true));
+    }
+
+    private static void packVertex(int[] data,
+                                   int vertex,
+                                   TextureAtlasSprite sprite,
+                                   FixedSlopeRotation transform,
+                                   float x,
+                                   float y,
+                                   float z,
+                                   float u,
+                                   float v) {
+        int offset = vertex * 8;
+        transform.packPosition(data, vertex, x, y, z);
+        data[offset + 3] = -1;
+        data[offset + 4] = Float.floatToRawIntBits(sprite.getU((u) / 16.0F));
+        data[offset + 5] = Float.floatToRawIntBits(sprite.getV((v) / 16.0F));
+    }
+
+    @Override
+    public boolean useAmbientOcclusion() {
+        return wrapped.useAmbientOcclusion();
+    }
+
+    @Override
+    public boolean isGui3d() {
+        return wrapped.isGui3d();
+    }
+
+    @Override
+    public boolean usesBlockLight() {
+        return wrapped.usesBlockLight();
+    }
+
+    @Override
+    public boolean isCustomRenderer() {
+        return wrapped.isCustomRenderer();
+    }
+
+    @Override
+    public TextureAtlasSprite getParticleIcon() {
+        return particle;
+    }
+
+    @Override
+    public ItemTransforms getTransforms() {
+        return transformation;
+    }
+
+    @Override
+    public ItemOverrides getOverrides() {
+        return wrapped.getOverrides();
+    }
+}
+
+

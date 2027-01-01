@@ -1,0 +1,91 @@
+package com.oliver.erydon.client.model;
+
+import net.fabricmc.fabric.api.renderer.v1.model.ForwardingBakedModel;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.resources.model.BakedModel;
+import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.core.Direction;
+import net.minecraft.util.RandomSource;
+
+import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
+
+/** Distinguishes assembled arch lists from ordinary, disjoint vanilla face buckets. */
+final class ArchQuadSources {
+    /** For supported arch states, getQuads(state, null, random) contains every source face once. */
+    interface Complete {}
+
+    /** Optional authored bucket provenance for the same complete, ordered stream. */
+    interface CullMetadata extends Complete {
+        Sources sourceQuads(BlockState state, RandomSource random);
+    }
+
+    /** Used only while building a cached arch template; ordinary collectors stay unchanged. */
+    static final class Sources extends ArrayList<BakedQuad> {
+        private final List<Direction> cullFaces = new ArrayList<>();
+
+        void add(BakedQuad quad, Direction cullFace) {
+            super.add(quad);
+            cullFaces.add(cullFace);
+        }
+
+        @Override public boolean add(BakedQuad quad) {
+            add(quad, null);
+            return true;
+        }
+
+        Direction cullFace(int index) { return cullFaces.get(index); }
+
+        void reflectCullFace(int index, ArchHorizontalReflection reflection) {
+            cullFaces.set(index, reflection.face(cullFaces.get(index)));
+        }
+    }
+
+    // Resolve the Minecraft method by signature, so both named development and
+    // intermediary production names work without reflective name remapping.
+    private static final String QUADS_METHOD = Arrays.stream(BakedModel.class.getMethods())
+            .filter(method -> method.getReturnType() == List.class
+                    && Arrays.equals(method.getParameterTypes(), new Class<?>[]{
+                    BlockState.class, Direction.class, RandomSource.class}))
+            .map(Method::getName).findFirst().orElseThrow();
+    private static final ClassValue<Boolean> TRANSPARENT = new ClassValue<>() {
+        @Override protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod(QUADS_METHOD, BlockState.class, Direction.class, RandomSource.class)
+                        .getDeclaringClass() == ForwardingBakedModel.class
+                        && type.getMethod("getWrappedModel").getDeclaringClass() == ForwardingBakedModel.class;
+            } catch (ReflectiveOperationException | SecurityException unsupported) {
+                return false;
+            }
+        }
+    };
+
+    private ArchQuadSources() {}
+
+    /** Inspect geometry only through wrappers which forward both the quad list and its source. */
+    static BakedModel findSource(BakedModel model, Predicate<BakedModel> accepts) {
+        for (int depth = 0; depth < 32 && model != null; depth++) {
+            if (accepts.test(model)) return model;
+            if (!(model instanceof ForwardingBakedModel forwarding)
+                    || !TRANSPARENT.get(model.getClass())) return null;
+            model = forwarding.getWrappedModel();
+        }
+        return null;
+    }
+
+    static boolean hasCompleteNullBucket(BakedModel model) {
+        return findSource(model, Complete.class::isInstance) != null;
+    }
+
+    static CullMetadata cullMetadata(BakedModel model) {
+        return (CullMetadata) findSource(model, CullMetadata.class::isInstance);
+    }
+
+    /** No intermediate or external transform may move the proven boundary. */
+    static boolean canCullThroughSynapheia(BakedModel wrapped, boolean externalTransform) {
+        return !externalTransform && wrapped instanceof ArchRepeatCtmRenderer;
+    }
+}

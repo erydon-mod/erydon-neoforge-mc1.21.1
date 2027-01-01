@@ -1,0 +1,23 @@
+{
+  "providers": [
+    {
+      "type": "reference",
+      "id": "minecraft:include/space"
+    },
+    {
+      "type": "ttf",
+      "file": "erydon:cinzel.ttf",
+      "shift": [0.25, -2.75],
+      "size": 7.4184,
+      "oversample": 4.02
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:include/default"
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:include/unifont"
+    }
+  ]
+}

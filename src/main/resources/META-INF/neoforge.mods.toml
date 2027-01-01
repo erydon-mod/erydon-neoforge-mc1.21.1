@@ -1,0 +1,48 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="LicenseRef-Oliver-Restricted-1.0"
+
+[[mods]]
+modId="erydon"
+version="${version}"
+displayName="ERYDON"
+authors="Oliver"
+description="Decorative architectural blocks with luxury stone, marble, connected textures, lighting, and classical and modern building details."
+logoFile="assets/erydon/icon.png"
+displayURL="https://erydon.co.uk/"
+
+[modproperties.erydon]
+"erydon:texture_alias_resolver" = 1
+"erydon:whole_column_rotation" = true
+"erydon:rei_tag_loading" = ["16.0.799"]
+"erydon:family_compatibility_generation" = 3
+
+[[mixins]]
+config="erydon.mixins.json"
+
+[[mixins]]
+config="erydon-texture-alias.mixins.json"
+
+[[mixins]]
+config="erydon-ordinary-terrain.mixins.json"
+
+[[dependencies.erydon]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.269,21.2)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.erydon]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.erydon]]
+modId="fabric_api"
+type="required"
+versionRange="[0.116.15,)"
+ordering="AFTER"
+side="BOTH"

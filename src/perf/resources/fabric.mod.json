@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "erydon_perf_dev",
+  "version": "1.0.0",
+  "name": "ERYDON development measurement",
+  "environment": "client",
+  "license": "MIT",
+  "mixins": ["erydon-perf-dev.mixins.json"],
+  "depends": {"fabricloader": ">=0.19.3", "minecraft": "1.21.1", "java": ">=21", "erydon": "*"}
+}
