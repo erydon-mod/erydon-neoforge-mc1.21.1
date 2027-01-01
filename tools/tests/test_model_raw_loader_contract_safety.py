@@ -291,7 +291,7 @@ class RawLoaderSourceContractTests(unittest.TestCase):
         open_index = self.source.find("(", declaration.start())
         initializer = _balanced_region(self.source, open_index, "(", ")")
         entries = re.findall(
-            r'Map\.entry\s*\(\s*"([^"]+)"\s*,\s*Identifier\.of\s*'
+            r'Map\.entry\s*\(\s*"([^"]+)"\s*,\s*ResourceLocation\.fromNamespaceAndPath\s*'
             r'\(\s*Erydon\.MOD_ID\s*,\s*"([^"]+)"\s*\)\s*\)',
             initializer,
             flags=re.DOTALL,
@@ -388,7 +388,7 @@ class RawLoaderSourceContractTests(unittest.TestCase):
             _body_after(
                 baked_model,
                 r"\bBakedQuad\s+bakeQuad\s*\(\s*RawSurface\s+surface\s*,\s*"
-                r"Sprite\s+sprite\s*\)",
+                r"TextureAtlasSprite\s+sprite\s*\)",
             )
         )
         _assert_in_order(

@@ -303,11 +303,11 @@ def _java_number(value: float) -> str:
 
 
 def _shape_method(name: str, boxes: list[tuple[float, float, float, float, float, float]]) -> str:
-    lines = [f"    private static VoxelShape make{name}Shape() {{", "        VoxelShape shape = VoxelShapes.empty();"]
+    lines = [f"    private static VoxelShape make{name}Shape() {{", "        VoxelShape shape = Shapes.empty();"]
     for box in boxes:
         values = ", ".join(_java_number(value) for value in box)
-        lines.append(f"        shape = VoxelShapes.union(shape, VoxelShapes.cuboid({values}));")
-    lines.extend(("        return shape.simplify();", "    }"))
+        lines.append(f"        shape = Shapes.or(shape, Shapes.box({values}));")
+    lines.extend(("        return shape.optimize();", "    }"))
     return "\n".join(lines)
 
 
@@ -319,18 +319,18 @@ def _gothic_block_java(models: dict[str, dict]) -> str:
     shape_methods = "\n\n".join(methods)
     return f"""package com.oliver.erydon.block;
 
-import net.minecraft.block.BlockState;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.shape.VoxelShape;
-import net.minecraft.util.shape.VoxelShapes;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.world.phys.shapes.Shapes;
 
 public class ArchGothicBlock extends ArchModernBlock {{
     @Override
-    protected com.mojang.serialization.MapCodec<? extends ArchGothicBlock> getCodec() {{
-        return createCodec(ArchGothicBlock::new);
+    protected com.mojang.serialization.MapCodec<? extends ArchGothicBlock> codec() {{
+        return simpleCodec(ArchGothicBlock::new);
     }}
 
-    private static final VoxelShape SHAPE_EMPTY = VoxelShapes.empty();
+    private static final VoxelShape SHAPE_EMPTY = Shapes.empty();
     private static final VoxelShape SHAPE_CORNER_SMALL = makeCornerSmallShape();
     private static final VoxelShape SHAPE_CORNER_MEDIUM = makeCornerMediumShape();
     private static final VoxelShape SHAPE_CORNER_LARGE_UPPER = makeCornerLargeUpperShape();
@@ -341,7 +341,7 @@ public class ArchGothicBlock extends ArchModernBlock {{
     private static final VoxelShape SHAPE_TOP_LARGE = makeTopLargeShape();
     private static final VoxelShape[] GOTHIC_SHAPE_CACHE = new VoxelShape[Arrangement.values().length * 8];
 
-    public ArchGothicBlock(Settings settings) {{
+    public ArchGothicBlock(Properties settings) {{
         super(settings);
     }}
 
@@ -351,9 +351,9 @@ public class ArchGothicBlock extends ArchModernBlock {{
     }}
 
     private static VoxelShape getGothicWorldSpaceShape(BlockState state) {{
-        Direction facing = state.get(FACING);
-        Arrangement arrangement = state.get(ARRANGEMENT);
-        boolean reflected = state.get(REFLECTED);
+        Direction facing = state.getValue(FACING);
+        Arrangement arrangement = state.getValue(ARRANGEMENT);
+        boolean reflected = state.getValue(REFLECTED);
         int index = arrangement.ordinal() * 8 + facingTurns(facing) * 2 + (reflected ? 1 : 0);
         if (ArchShapeTransformSharing.ENABLED) {{
             return SharedTransforms.GEOMETRY.shape(arrangement, facing, facingTurns(facing), reflected, index);
@@ -367,18 +367,18 @@ public class ArchGothicBlock extends ArchModernBlock {{
         if (reflected) {{
             rotated = reflectWorldShape(rotated, facing, arrangement.hasTopLarge());
         }}
-        rotated = rotated.simplify();
+        rotated = rotated.optimize();
         GOTHIC_SHAPE_CACHE[index] = rotated;
         return rotated;
     }}
 
     private static VoxelShape northShape(Arrangement arrangement) {{
         VoxelShape shape = SHAPE_EMPTY;
-        shape = VoxelShapes.union(shape, cornerShape(arrangement.corner(), arrangement.cornerFlip()));
-        shape = VoxelShapes.union(shape, sideShape(arrangement.sideL(), false));
-        shape = VoxelShapes.union(shape, sideShape(arrangement.sideR(), true));
+        shape = Shapes.or(shape, cornerShape(arrangement.corner(), arrangement.cornerFlip()));
+        shape = Shapes.or(shape, sideShape(arrangement.sideL(), false));
+        shape = Shapes.or(shape, sideShape(arrangement.sideR(), true));
         if (arrangement.hasTopLarge()) {{
-            shape = VoxelShapes.union(shape, SHAPE_TOP_LARGE);
+            shape = Shapes.or(shape, SHAPE_TOP_LARGE);
         }}
         return shape;
     }}
@@ -430,11 +430,11 @@ public class ArchGothicBlock extends ArchModernBlock {{
     }}
 
     private static VoxelShape rotateShape90Y(VoxelShape shape) {{
-        final VoxelShape[] result = {{VoxelShapes.empty()}};
-        shape.forEachBox((minX, minY, minZ, maxX, maxY, maxZ) ->
-                result[0] = VoxelShapes.union(result[0],
-                        VoxelShapes.cuboid(1.0 - maxZ, minY, minX, 1.0 - minZ, maxY, maxX)));
-        return result[0].simplify();
+        final VoxelShape[] result = {{Shapes.empty()}};
+        shape.forAllBoxes((minX, minY, minZ, maxX, maxY, maxZ) ->
+                result[0] = Shapes.or(result[0],
+                        Shapes.box(1.0 - maxZ, minY, minX, 1.0 - minZ, maxY, maxX)));
+        return result[0].optimize();
     }}
 
 {shape_methods}

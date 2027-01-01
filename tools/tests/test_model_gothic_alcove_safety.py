@@ -259,14 +259,14 @@ class AlcoveSafetyTests(unittest.TestCase):
         self.assertIn("public enum AlcoveClusterWidth", block_source)
         self.assertIn("WIDTH_OVERRIDE_SCOPE", block_source)
         self.assertNotIn("EnumProperty<AlcoveClusterWidth>", block_source)
-        self.assertRegex(block_source, r"sameClusterBlock[\s\S]*state\.isOf\(this\)")
+        self.assertRegex(block_source, r"sameClusterBlock[\s\S]*state\.is\(this\)")
         self.assertRegex(
             block_source,
-            r"frontLeftDirection\(Direction facing\)[\s\S]*?return facing\.rotateYClockwise\(\)",
+            r"frontLeftDirection\(Direction facing\)[\s\S]*?return facing\.getClockWise\(\)",
         )
         self.assertRegex(
             block_source,
-            r"frontRightDirection\(Direction facing\)[\s\S]*?return facing\.rotateYCounterclockwise\(\)",
+            r"frontRightDirection\(Direction facing\)[\s\S]*?return facing\.getCounterClockWise\(\)",
         )
         self.assertRegex(
             block_source,

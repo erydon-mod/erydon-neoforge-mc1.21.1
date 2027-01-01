@@ -31,7 +31,7 @@ def _write_json(path: Path, document: object, *, compact: bool = False) -> None:
 
 def _write_loader(path: Path, canonical_paths: list[str]) -> None:
     entries = "\n".join(
-        "    Map.entry(\"fixture/%d\", Identifier.of(Erydon.MOD_ID, "
+        "    Map.entry(\"fixture/%d\", ResourceLocation.fromNamespaceAndPath(Erydon.MOD_ID, "
         "\"authoring_models/block/%s\"))," % (index, canonical_path)
         for index, canonical_path in enumerate(canonical_paths)
     )

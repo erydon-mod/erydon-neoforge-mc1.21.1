@@ -24,7 +24,7 @@ class GothicColumnControlsSafetyTests(unittest.TestCase):
             material = base_id.removesuffix("_column_gothic")
             self.assertEqual(f"erydon:block/{material}_block{'_aged' if aged else ''}", model["textures"]["stone"])
         loader = (ROOT / "src/main/java/com/oliver/erydon/client/model/ErydonRawModelLoadingPlugin.java").read_text()
-        self.assertIn('Map.entry("column_gothic/pillar", Identifier.of(Erydon.MOD_ID, "authoring_models/block/column/gothic/column_gothic_pillar.json"))', loader)
+        self.assertIn('Map.entry("column_gothic/pillar", ResourceLocation.fromNamespaceAndPath(Erydon.MOD_ID, "authoring_models/block/column/gothic/column_gothic_pillar.json"))', loader)
 
     def test_native_repeat_rules_cover_all_existing_gothic_ids_without_bom(self):
         expected = {f"erydon:{path.stem}" for path in (ASSETS / "blockstates").glob("*column_gothic.json")}

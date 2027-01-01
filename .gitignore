@@ -17,6 +17,8 @@ tmp/
 *~
 
 # Minecraft development runtime
+/config/fml.toml
+/config/neoforge-common.toml
 run/
 run-dev/
 runclient_errors/

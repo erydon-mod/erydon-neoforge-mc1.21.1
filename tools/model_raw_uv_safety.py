@@ -62,7 +62,7 @@ DEFAULT_CSV_REPORT = Path("build/reports/model-geometry/raw-uv-candidates.csv")
 DEFAULT_APPLY_REPORT = Path("build/reports/model-geometry/raw-uv-apply.json")
 SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 REGISTERED_MODEL_PATTERN = re.compile(
-    r'Identifier\.of\s*\(\s*Erydon\.MOD_ID\s*,\s*"authoring_models/block/([^"\\]+(?:/[^"\\]+)*\.json)"\s*\)'
+    r'ResourceLocation\.fromNamespaceAndPath\s*\(\s*Erydon\.MOD_ID\s*,\s*"authoring_models/block/([^"\\]+(?:/[^"\\]+)*\.json)"\s*\)'
 )
 FACE_DIRECTIONS = ("down", "up", "north", "south", "west", "east")
 LOADER_EPSILON = struct.unpack("!f", struct.pack("!f", 0.0005))[0]

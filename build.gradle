@@ -76,7 +76,10 @@ dependencies {
 }
 
 def rendererPatterns = [
-    'WindowArchParticleHookTest',
+    'BlockBreakParticleBudgetTest', 'WindowArchParticleHookTest',
+    'SodiumArenaUploadCompatTest', 'SodiumChunkBufferDiagnosticsTest',
+    'ErydonCuPomFamilyDiscoveryTest', 'GlazingReflectionBlendTest',
+    'MetalReflectionResponseTest', 'MetallicShaderAdapterTest',
     'ComplementaryCompatibilityMatrixTest', 'MetalShaderNumericalTest',
     'InlaySubstrateTransportTest', 'ColumnMeshNormalFormatTest',
     'CoverReflectionBlendTest', 'CornicePartVertexContractTest',
@@ -101,7 +104,12 @@ tasks.named('test', Test) {
     include '**/*Test.class', '**/*Tests.class'
     exclude rendererPatterns
     dependsOn rendererTests
-    workingDir projectDir
+}
+
+// ModDev sets build/minecraft-junit after evaluation. Source and asset checks
+// resolve paths relative to the checkout, so apply their working directory last.
+afterEvaluate {
+    tasks.named('test', Test) { workingDir projectDir }
 }
 
 tasks.withType(Test).configureEach {

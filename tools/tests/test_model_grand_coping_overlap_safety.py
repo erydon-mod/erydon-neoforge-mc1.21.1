@@ -217,19 +217,19 @@ class GrandCopingOverlapSafetyTests(unittest.TestCase):
         self.assertIn('element.has("erydon_coping_band")', parse)
         self.assertIn("edge==CopingConnections.WEST||edge==CopingConnections.EAST", parse)
         self.assertIn("edge==CopingConnections.NORTH||edge==CopingConnections.SOUTH", parse)
-        mesh = method_body(source, "Mesh mesh(Sprite sprite,")
+        mesh = method_body(source, "Mesh mesh(TextureAtlasSprite sprite,")
         self.assertIn("for(Surfacesurface:joined(profile,joins))", mesh)
 
         baked_path = path.with_name("CopingBakedModel.java")
         baked = baked_path.read_text(encoding="utf-8")
         load = method_body(baked, "public Mesh load(MeshKey key)")
-        self.assertIn("geometry.get(key.surface).mesh(getParticleSprite(),key.surface,key.joins,key.offset)", load)
+        self.assertIn("geometry.get(key.surface).mesh(getParticleIcon(),key.surface,key.joins,key.offset)", load)
         placed = method_body(baked, "public void emitBlockQuads(")
-        self.assertIn("Meshsource=mesh(surface,CopingConnections.resolve(view,state,pos,facing),state.get(CopingBlock.OFFSET));", placed)
+        self.assertIn("Meshsource=mesh(surface,CopingConnections.resolve(view,state,pos,facing),state.getValue(CopingBlock.OFFSET));", placed)
         item = method_body(baked, "public void emitItemQuads(")
         self.assertIn("mesh(CopingBlock.Surface.FLAT,newCopingConnections.Joins(0),false).outputTo(context.getEmitter());", item)
         preview = method_body(baked, "public List<BakedQuad> getQuads(")
-        self.assertIn("mesh(surface,newCopingConnections.Joins(0),state!=null&&state.get(CopingBlock.OFFSET)).forEach(", preview)
+        self.assertIn("mesh(surface,newCopingConnections.Joins(0),state!=null&&state.getValue(CopingBlock.OFFSET)).forEach(", preview)
 
 
 if __name__ == "__main__":

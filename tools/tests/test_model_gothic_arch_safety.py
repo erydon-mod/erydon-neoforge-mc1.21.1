@@ -255,7 +255,7 @@ class GothicArchSafetyTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertEqual(
             expected_boxes,
-            java.count("shape = VoxelShapes.union(shape, VoxelShapes.cuboid("),
+            java.count("shape = Shapes.or(shape, Shapes.box("),
         )
 
     def test_languages_tags_and_ctm_are_complete(self) -> None:
