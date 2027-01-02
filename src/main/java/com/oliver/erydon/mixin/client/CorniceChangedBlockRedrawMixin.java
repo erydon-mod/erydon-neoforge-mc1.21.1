@@ -12,7 +12,8 @@ import org.spongepowered.asm.mixin.injection.At;
 /** Changed owner/support packets must invalidate peers after the new scene data is actually stored. */
 @Mixin(Level.class)
 public abstract class CorniceChangedBlockRedrawMixin {
-    @WrapOperation(method = "setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z",
+    // NeoForge moves the notification out of setBlock so deferred changes also pass through this hook.
+    @WrapOperation(method = "markAndNotifyBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;II)V",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;onBlockStateChange(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;)V"))
     private void erydon$redrawAppliedCorniceChange(Level world, BlockPos pos, BlockState oldState, BlockState newState,
                                                   Operation<Void> original) {
